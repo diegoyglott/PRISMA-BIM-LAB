@@ -1,0 +1,10 @@
+[server]
+maxMessageSize = 256
+
+[theme]
+base = "light"
+primaryColor = "#C89236"
+backgroundColor = "#F3F4F6"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#152536"
+font = "sans serif"
