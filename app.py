@@ -370,6 +370,10 @@ def main() -> None:
                     st.caption(
                         "Activa el IFC del repositorio o sube un `.ifc`. El modelo es opcional para explorar el presupuesto."
                     )
+            st.warning(
+                "⏳ El Excel y, especialmente, los IFC grandes pueden tardar en procesarse. "
+                "Mantén la página abierta mientras aparece el indicador de carga."
+            )
             st.stop()
 
         try:
