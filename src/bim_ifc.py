@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,8 @@ PARAMETROS_REVIT_DEFECTO = [
     "Assembly Code",
     "Keynote",
     "Item",
+    "Comentarios",
+    "Comments",
 ]
 
 REVIT_USER_DEFINED_PSETS_TXT = """# Archivo de mapeo de Parámetros Compartidos Revit -> IFC (PRISMA SpA Constructora)
@@ -61,6 +64,7 @@ REVIT_USER_DEFINED_PSETS_TXT = """# Archivo de mapeo de Parámetros Compartidos 
 PropertySet:\tPset_PRISMA_Presupuesto\tI\tIfcBuildingElement,IfcDistributionElement,IfcFurnishingElement
 \tCódigo de Partida\tText\tCódigo de Partida
 \tÍtem EDT\tText\tÍtem EDT
+\tComentarios\tText\tComentarios
 \tEspecialidad\tText\tEspecialidad
 \tEtapa Constructiva\tText\tEtapa Constructiva
 """
@@ -230,6 +234,18 @@ def _buscar_parametro_en_psets(
         if any(ch.isdigit() for ch in tag_norm) and "." in tag_norm:
             return tag_norm, "IfcElement.Tag"
     return "", ""
+
+
+def _separar_codigos_partida(valor: Any) -> list[str]:
+    if valor is None:
+        return []
+
+    codigos: list[str] = []
+    for fragmento in re.split(r"[;\r\n]+", str(valor)):
+        codigo = normalizar_item(fragmento)
+        if codigo and codigo not in codigos:
+            codigos.append(codigo)
+    return codigos
 
 
 def _extraer_cantidades_de_psets(psets: dict[str, Any]) -> tuple[float, float, float]:
@@ -591,7 +607,7 @@ def vincular_elementos_bim_con_apu(
     elementos: list[dict[str, Any]], df_presupuesto: pd.DataFrame
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    Vincula cada elemento del modelo IFC con su Partida y recursos APU según 'Código_Partida'.
+    Vincula cada elemento IFC con una o varias partidas y sus recursos APU.
     Retorna:
       - df_elementos: tabla por elemento IFC con Partida, Cantidad vinculada, Costo y Estado.
       - df_recursos_bim: recursos del APU prorrateados al nivel de cada elemento IFC.
@@ -617,7 +633,7 @@ def vincular_elementos_bim_con_apu(
                 "Recursos_DF": grp,
             }
 
-    # Contar cuántos elementos BIM apuntan al mismo código para reparto uniforme cuando unidad sea GL/UN sin metrado
+    codigos_por_elemento = [_separar_codigos_partida(el.get("Codigo_Partida", "")) for el in elementos]
     conteo_por_codigo: dict[str, int] = {}
     suma_metrica_por_codigo: dict[str, float] = {}
 
@@ -630,9 +646,8 @@ def vincular_elementos_bim_con_apu(
             return float(el.get("Longitud_m", 0.0))
         return 1.0
 
-    for el in elementos:
-        cp = normalizar_item(el.get("Codigo_Partida", ""))
-        if cp:
+    for el, codigos in zip(elementos, codigos_por_elemento):
+        for cp in codigos:
             conteo_por_codigo[cp] = conteo_por_codigo.get(cp, 0) + 1
             if cp in resumen_partidas:
                 u_p = resumen_partidas[cp]["Unidad_Partida"]
@@ -641,11 +656,8 @@ def vincular_elementos_bim_con_apu(
     filas_elem: list[dict[str, Any]] = []
     filas_rec_bim: list[dict[str, Any]] = []
 
-    for el in elementos:
-        cp = normalizar_item(el.get("Codigo_Partida", ""))
-        info_p = resumen_partidas.get(cp)
-
-        if not cp:
+    for el, codigos in zip(elementos, codigos_por_elemento):
+        if not codigos:
             filas_elem.append(
                 {
                     "GlobalId": el["GlobalId"],
@@ -668,18 +680,20 @@ def vincular_elementos_bim_con_apu(
             )
             continue
 
-        if info_p is None:
+        codigos_encontrados = [cp for cp in codigos if cp in resumen_partidas]
+        codigos_sin_partida = [cp for cp in codigos if cp not in resumen_partidas]
+        if not codigos_encontrados:
             filas_elem.append(
                 {
                     "GlobalId": el["GlobalId"],
                     "Nombre": el["Nombre"],
                     "Tipo_IFC": el["Tipo_IFC"],
                     "Nivel": el["Nivel"],
-                    "Código_Partida": cp,
+                    "Código_Partida": "; ".join(codigos),
                     "Fuente_Parametro": el["Fuente_Parametro"],
                     "Estado_Vinculacion": "⚠️ Código no encontrado en Presupuesto",
                     "Capítulo": "No encontrado",
-                    "Partida": f"Código '{cp}' sin partida en Excel",
+                    "Partida": f"Códigos '{'; '.join(codigos)}' sin partida en Excel",
                     "Unidad": "—",
                     "Cantidad_Elemento": 0.0,
                     "Area_m2": el.get("Area_m2", 0.0),
@@ -691,59 +705,79 @@ def vincular_elementos_bim_con_apu(
             )
             continue
 
-        unidad_p = info_p["Unidad_Partida"]
-        cant_partida = info_p["Cantidad_Partida"]
-        total_partida = info_p["Total_Partida"]
-        n_elem = max(1, conteo_por_codigo.get(cp, 1))
+        detalles_partidas: list[dict[str, Any]] = []
+        recursos_elemento: list[dict[str, Any]] = []
+        for cp in codigos_encontrados:
+            info_p = resumen_partidas[cp]
+            unidad_p = info_p["Unidad_Partida"]
+            cant_partida = info_p["Cantidad_Partida"]
+            n_elem = max(1, conteo_por_codigo.get(cp, 1))
 
-        cant_elem = obtener_metrica_elemento(el, unidad_p)
-        if unidad_p in {"M2", "M3", "ML", "M"} and cant_partida > 0 and cant_elem > 0:
-            # Si los elementos del modelo cubren parcialmente o totalmente la partida, usar proporción geométrica
-            denom = max(cant_partida, suma_metrica_por_codigo.get(cp, 0.0))
-            factor = cant_elem / denom if denom > 0 else 1.0 / n_elem
-        else:
-            cant_elem = cant_partida / n_elem if (unidad_p == "KG" and cant_partida > 0) else (1.0 if unidad_p in {"UN", "GL"} else cant_elem)
-            factor = 1.0 / n_elem
+            cant_elem = obtener_metrica_elemento(el, unidad_p)
+            if unidad_p in {"M2", "M3", "ML", "M"} and cant_partida > 0 and cant_elem > 0:
+                denom = max(cant_partida, suma_metrica_por_codigo.get(cp, 0.0))
+                factor = cant_elem / denom if denom > 0 else 1.0 / n_elem
+            else:
+                cant_elem = (
+                    cant_partida / n_elem
+                    if unidad_p == "KG" and cant_partida > 0
+                    else (1.0 if unidad_p in {"UN", "GL"} else cant_elem)
+                )
+                factor = 1.0 / n_elem
 
-        costo_elem = total_partida * factor
-        grp_rec = info_p["Recursos_DF"]
+            detalles_partidas.append(
+                {
+                    "Código": info_p["Código"],
+                    "Partida": info_p["Partida"],
+                    "Capítulo": info_p["Capítulo"],
+                    "Unidad": unidad_p,
+                    "Cantidad_Elemento": round(cant_elem, 3),
+                    "Costo_Elemento": info_p["Total_Partida"] * factor,
+                }
+            )
+            grp_rec = info_p["Recursos_DF"]
+            for _, r_rec in grp_rec.iterrows():
+                recursos_elemento.append(
+                    {
+                        "GlobalId": el["GlobalId"],
+                        "Elemento": el["Nombre"],
+                        "Código_Partida": info_p["Código"],
+                        "Partida": info_p["Partida"],
+                        "Tipo_Recurso": r_rec["Tipo_Recurso"],
+                        "Recurso": r_rec["Recurso"],
+                        "Unidad": r_rec["Unidad"],
+                        "Cantidad_Elemento": float(r_rec["Cantidad"]) * factor,
+                        "Precio_Unitario": float(r_rec["Precio_Unitario"]),
+                        "Costo_Elemento": float(r_rec["Total"]) * factor,
+                    }
+                )
 
+        codigo_unidad = detalles_partidas[0]["Unidad"] if len(detalles_partidas) == 1 else "Por APU"
+        cantidad_resumen = (
+            detalles_partidas[0]["Cantidad_Elemento"] if len(detalles_partidas) == 1 else float("nan")
+        )
+        estado_vinculacion = "⚠️ Vinculación parcial" if codigos_sin_partida else "✅ Vinculado"
         filas_elem.append(
             {
                 "GlobalId": el["GlobalId"],
                 "Nombre": el["Nombre"],
                 "Tipo_IFC": el["Tipo_IFC"],
                 "Nivel": el["Nivel"],
-                "Código_Partida": info_p["Código"],
+                "Código_Partida": "; ".join(codigos),
                 "Fuente_Parametro": el["Fuente_Parametro"],
-                "Estado_Vinculacion": "✅ Vinculado",
-                "Capítulo": info_p["Capítulo"],
-                "Partida": info_p["Partida"],
-                "Unidad": unidad_p,
-                "Cantidad_Elemento": round(cant_elem, 3),
+                "Estado_Vinculacion": estado_vinculacion,
+                "Capítulo": "; ".join(dict.fromkeys(d["Capítulo"] for d in detalles_partidas)),
+                "Partida": "; ".join(dict.fromkeys(d["Partida"] for d in detalles_partidas)),
+                "Unidad": codigo_unidad,
+                "Cantidad_Elemento": cantidad_resumen,
                 "Area_m2": round(float(el.get("Area_m2", 0.0)), 3),
                 "Volumen_m3": round(float(el.get("Volumen_m3", 0.0)), 3),
                 "Longitud_m": round(float(el.get("Longitud_m", 0.0)), 3),
-                "Costo_Elemento": costo_elem,
-                "Recursos_APU": int(grp_rec["Recurso"].nunique()),
+                "Costo_Elemento": sum(d["Costo_Elemento"] for d in detalles_partidas),
+                "Recursos_APU": len({r["Recurso"] for r in recursos_elemento}),
             }
         )
-
-        for _, r_rec in grp_rec.iterrows():
-            filas_rec_bim.append(
-                {
-                    "GlobalId": el["GlobalId"],
-                    "Elemento": el["Nombre"],
-                    "Código_Partida": info_p["Código"],
-                    "Partida": info_p["Partida"],
-                    "Tipo_Recurso": r_rec["Tipo_Recurso"],
-                    "Recurso": r_rec["Recurso"],
-                    "Unidad": r_rec["Unidad"],
-                    "Cantidad_Elemento": float(r_rec["Cantidad"]) * factor,
-                    "Precio_Unitario": float(r_rec["Precio_Unitario"]),
-                    "Costo_Elemento": float(r_rec["Total"]) * factor,
-                }
-            )
+        filas_rec_bim.extend(recursos_elemento)
 
     return pd.DataFrame(filas_elem), pd.DataFrame(filas_rec_bim)
 
@@ -768,6 +802,7 @@ def grafico_modelo_3d_bim(
     # Mapa de colores según criterio seleccionado
     colores_estado = {
         "✅ Vinculado": PRISMA_GREEN,
+        "⚠️ Vinculación parcial": PRISMA_GOLD,
         "⚠️ Código no encontrado en Presupuesto": PRISMA_GOLD,
         "❌ Sin parámetro Código de Partida": PRISMA_RED,
     }
