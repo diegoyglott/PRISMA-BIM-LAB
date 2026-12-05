@@ -287,7 +287,7 @@ def main() -> None:
             if archivo_subido is None and ARCHIVO_LOCAL_DEFECTO.exists():
                 usar_local = st.checkbox(
                     f"Usar archivo local ({ARCHIVO_LOCAL_DEFECTO.name})",
-                    value=True,
+                    value=False,
                 )
 
     df_datos = pd.DataFrame()
