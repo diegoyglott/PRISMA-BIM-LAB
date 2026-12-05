@@ -69,6 +69,7 @@ st.set_page_config(
 
 BASE_DIR = Path(__file__).resolve().parent
 ARCHIVO_LOCAL_DEFECTO = BASE_DIR / "7.21.5_Anexo_N°_4_Presupuesto.xlsx"
+ARCHIVO_IFC_LOCAL_DEFECTO = BASE_DIR / "PRI_CCPDRZ_EST_MOD_CON_CM_002T.ifc"
 LOGO_PRISMA_PATH = BASE_DIR / "assets" / "prisma_logo.jpg"
 
 
@@ -286,8 +287,9 @@ def main() -> None:
             )
             if archivo_subido is None and ARCHIVO_LOCAL_DEFECTO.exists():
                 usar_local = st.checkbox(
-                    f"Usar archivo local ({ARCHIVO_LOCAL_DEFECTO.name})",
+                    f"Usar Excel del repositorio ({ARCHIVO_LOCAL_DEFECTO.name})",
                     value=False,
+                    help="Carga el presupuesto incluido en el repositorio cuando activas esta casilla.",
                 )
 
     df_datos = pd.DataFrame()
@@ -306,11 +308,11 @@ def main() -> None:
     else:
         if archivo_subido is None and not usar_local:
             render_banner_corporativo(
-                "Sube un archivo Excel de metrados/presupuesto o activa el Modo Demo para iniciar.",
+                "Usa el Excel del repositorio, sube otro archivo o activa el Modo Demo para iniciar.",
                 "ESPERANDO DATOS",
             )
             st.info(
-                "👈 Activa **'Cargar datos de ejemplo (Edificación 5D)'** o sube tu `.xlsx`/`.xls` en la barra lateral."
+                "👈 Activa **'Usar Excel del repositorio'**, carga datos de ejemplo o sube un `.xlsx`/`.xls` en la barra lateral."
             )
             st.stop()
 
@@ -450,16 +452,23 @@ def main() -> None:
             type=["ifc"],
             help="Lee geometría 3D, cantidades y parámetro compartido de Revit mediante ifcopenshell.",
         )
+        usar_ifc_local = False
+        if ifc_subido is None and ARCHIVO_IFC_LOCAL_DEFECTO.is_file():
+            usar_ifc_local = st.checkbox(
+                f"Usar IFC del repositorio ({ARCHIVO_IFC_LOCAL_DEFECTO.name})",
+                value=False,
+                help="Procesa el modelo IFC incluido en el repositorio. La geometría se carga solo cuando activas esta casilla.",
+            )
         usar_bim_demo = st.checkbox(
             "Usar modelo BIM 3D de demostración",
-            value=(ifc_subido is None),
-            disabled=(ifc_subido is not None),
+            value=(ifc_subido is None and not usar_ifc_local),
+            disabled=(ifc_subido is not None or usar_ifc_local),
             help="Genera un edificio 3D vinculado automáticamente a los códigos de tu presupuesto.",
         )
         param_personalizado = st.text_input(
             "Parámetro compartido Revit → IFC",
             value="Código de Partida, Ítem EDT",
-            help="Nombres de propiedad separados por coma que identifican la partida en el IFC.",
+            help="Acepta Código de Partida, Ítem EDT o Comentarios; admite varios códigos separados por punto y coma.",
         )
         param_candidatos = tuple(
             dict.fromkeys(
@@ -469,14 +478,21 @@ def main() -> None:
 
     elementos_ifc: list[dict[str, Any]] = []
     fuente_bim = "Sin modelo IFC"
-    if ifc_subido is not None:
+    if ifc_subido is not None or usar_ifc_local:
         if not HAS_IFCOPENSHELL:
             st.error("`ifcopenshell` no está instalado para leer archivos `.ifc`.")
         else:
             try:
-                with st.spinner(f"Extrayendo geometría y parámetros de '{ifc_subido.name}'..."):
-                    elementos_ifc = cached_leer_ifc(ifc_subido.getvalue(), param_candidatos)
-                fuente_bim = ifc_subido.name
+                if ifc_subido is not None:
+                    ifc_nombre = ifc_subido.name
+                    ifc_bytes = ifc_subido.getvalue()
+                else:
+                    ifc_nombre = ARCHIVO_IFC_LOCAL_DEFECTO.name
+                    ifc_bytes = ARCHIVO_IFC_LOCAL_DEFECTO.read_bytes()
+
+                with st.spinner(f"Extrayendo geometría y parámetros de '{ifc_nombre}'..."):
+                    elementos_ifc = cached_leer_ifc(ifc_bytes, param_candidatos)
+                fuente_bim = ifc_nombre
             except Exception as exc:
                 st.error(f"Error al procesar el archivo IFC: {exc}")
     elif usar_bim_demo:
@@ -709,23 +725,38 @@ def main() -> None:
                     )
 
                     m_b1, m_b2, m_b3 = st.columns(3)
-                    m_b1.metric("Cantidad Elemento", f"{formato_numero(el_row['Cantidad_Elemento'], 2)} {el_row['Unidad']}")
+                    cantidad_elemento = (
+                        "Ver detalle por APU"
+                        if el_row["Unidad"] == "Por APU"
+                        else f"{formato_numero(el_row['Cantidad_Elemento'], 2)} {el_row['Unidad']}"
+                    )
+                    m_b1.metric("Cantidad Elemento", cantidad_elemento)
                     m_b2.metric("Área / Volumen", f"{el_row['Area_m2']:.1f} m²", delta=f"{el_row['Volumen_m3']:.2f} m³", delta_color="off")
                     m_b3.metric("Costo Elemento", formato_moneda(el_row["Costo_Elemento"], 0))
 
                     st.markdown("##### 🧱 Recursos requeridos del APU para este elemento")
+                    if el_row["Unidad"] == "Por APU":
+                        st.caption("El elemento tiene varios códigos; las cantidades se muestran separadas por partida.")
                     rec_elem = (
                         df_bim_rec[df_bim_rec["GlobalId"] == gid_activo].copy()
                         if not df_bim_rec.empty
                         else pd.DataFrame()
                     )
                     if rec_elem.empty:
-                        st.warning("Este elemento no tiene recursos APU vinculados (verifica su parámetro `Código de Partida`).")
+                        st.warning("Este elemento no tiene recursos APU vinculados (verifica el parámetro exportado y los códigos del presupuesto).")
                     else:
                         st.dataframe(
-                            rec_elem[["Tipo_Recurso", "Recurso", "Unidad", "Cantidad_Elemento", "Costo_Elemento"]].sort_values(
-                                "Costo_Elemento", ascending=False
-                            ),
+                            rec_elem[
+                                [
+                                    "Código_Partida",
+                                    "Partida",
+                                    "Tipo_Recurso",
+                                    "Recurso",
+                                    "Unidad",
+                                    "Cantidad_Elemento",
+                                    "Costo_Elemento",
+                                ]
+                            ].sort_values("Costo_Elemento", ascending=False),
                             use_container_width=True,
                             hide_index=True,
                             column_config={
@@ -997,14 +1028,22 @@ def main() -> None:
         costos_invalidos = df_filt[(df_filt["Total"].isna()) | (df_filt["Total"] <= 0)]
         cant_invalidas = df_filt[(df_filt["Cantidad"].isna()) | (df_filt["Cantidad"] <= 0)]
         bim_sin_param = df_bim_elem[df_bim_elem["Estado_Vinculacion"] == "❌ Sin parámetro Código de Partida"] if not df_bim_elem.empty else pd.DataFrame()
-        bim_cod_roto = df_bim_elem[df_bim_elem["Estado_Vinculacion"] == "⚠️ Código no encontrado en Presupuesto"] if not df_bim_elem.empty else pd.DataFrame()
+        bim_cod_roto = (
+            df_bim_elem[
+                df_bim_elem["Estado_Vinculacion"].isin(
+                    ["⚠️ Código no encontrado en Presupuesto", "⚠️ Vinculación parcial"]
+                )
+            ]
+            if not df_bim_elem.empty
+            else pd.DataFrame()
+        )
 
         diag_df = pd.DataFrame(
             [
                 ("Registros con costo <= 0", len(costos_invalidos)),
                 ("Registros con cantidad <= 0", len(cant_invalidas)),
                 ("Elementos IFC sin parámetro 'Código de Partida'", len(bim_sin_param)),
-                ("Elementos IFC con código inexistente en Excel", len(bim_cod_roto)),
+                ("Elementos IFC con códigos sin partida en Excel", len(bim_cod_roto)),
             ],
             columns=["Control de Auditoría", "Hallazgos"],
         )
@@ -1023,17 +1062,17 @@ def main() -> None:
             """
 Para garantizar la trazabilidad automática entre el modelo 3D (Revit), los metrados (Navisworks / Excel) y el presupuesto con APU:
 
-1. **Crear el Parámetro Compartido en Revit:**
+1. **Definir el parámetro que se exportará:**
    - Ir a **Gestionar → Parámetros compartidos** y crear un archivo `.txt` de parámetros compartidos.
    - Crear el grupo `PRISMA_PMO_5D` y añadir el parámetro **`Código de Partida`** (o **`Ítem EDT`**) de tipo **Texto** (*Text*).
-2. **Asignar el parámetro a los elementos del proyecto:**
-   - Ir a **Gestionar → Parámetros de proyecto → Añadir → Parámetro compartido** y seleccionar `Código de Partida`.
+   - También puedes usar el campo **Comentarios** existente si contiene códigos de partida.
+2. **Asignar y completar los códigos:**
+   - Asignar el parámetro compartido a las categorías constructivas. Para **Código de Partida**, usar **Gestionar → Parámetros de proyecto → Añadir → Parámetro compartido**.
    - Configurar como parámetro de **Ejemplar** (*Instance*) o **Tipo**, agrupado bajo *Datos de identidad* (*Identity Data*).
    - Marcar todas las categorías constructivas: *Muros, Suelos, Pilares estructurales, Armazón estructural, Cimentación, Cubiertas, Ventanas, Puertas, Tuberías, Equipos*.
-3. **Completar el código de partida en el modelo (y validar en Navisworks):**
-   - Asignar a cada familia/elemento el mismo código jerárquico del presupuesto (ej. `2.6`, `2.7`, `2.9.3`, `3.5.1`).
+   - Escribir los códigos exactos de la columna `ITEM` del Excel (ej. `3.5.1`). Si un elemento se vincula a varios APU, separarlos con punto y coma (ej. `3.5.1; 3.6.2; 3.9.1`).
+3. **Validar y exportar el IFC conservando el parámetro:**
    - Opcional: exportar tablas de planificación desde Revit o cuantificación desde **Navisworks Quantification** a Excel manteniendo la columna `Código de Partida`.
-4. **Exportar a IFC conservando el parámetro compartido:**
    - Ir a **Archivo → Exportar → IFC → Modificar configuración → Conjuntos de propiedades**.
    - Activar **"Export user defined property sets"** y adjuntar el archivo de mapeo descargable aquí abajo.
    - Cargar el `.ifc` resultante en la barra lateral de esta plataforma.
