@@ -277,20 +277,63 @@ def main() -> None:
             help="Genera un presupuesto realista con recursos, fechas, PV y EV.",
         )
 
-        archivo_subido = None
-        usar_local = False
-        if not modo_demo:
-            archivo_subido = st.file_uploader(
-                "Excel de Presupuesto / Navisworks (.xlsx / .xls)",
-                type=["xlsx", "xls"],
-                help="Soporta libros Anexo N° 4 con APU, Navisworks Quantification, Presto o planillas propias.",
-            )
-            if archivo_subido is None and ARCHIVO_LOCAL_DEFECTO.exists():
+        archivo_subido = st.file_uploader(
+            "Excel de Presupuesto / Navisworks (.xlsx / .xls)",
+            type=["xlsx", "xls"],
+            disabled=modo_demo,
+            help="Soporta libros Anexo N° 4 con APU, Navisworks Quantification, Presto o planillas propias.",
+        )
+        if modo_demo:
+            archivo_subido = None
+
+        st.subheader("Modelo BIM (IFC)")
+        ifc_subido = st.file_uploader(
+            "Subir modelo IFC (.ifc)",
+            type=["ifc"],
+            help="Lee geometría 3D, cantidades y parámetros de Revit.",
+        )
+
+        with st.container(border=True):
+            st.markdown("**Archivos del repositorio**")
+            st.caption("Activa uno o ambos archivos para usarlos en este proyecto.")
+            usar_local = False
+            if ARCHIVO_LOCAL_DEFECTO.is_file():
                 usar_local = st.checkbox(
-                    f"Usar Excel del repositorio ({ARCHIVO_LOCAL_DEFECTO.name})",
+                    f"Excel · {ARCHIVO_LOCAL_DEFECTO.name}",
                     value=False,
-                    help="Carga el presupuesto incluido en el repositorio cuando activas esta casilla.",
+                    disabled=(modo_demo or archivo_subido is not None),
+                    help="Carga el presupuesto incluido en el repositorio.",
                 )
+            else:
+                st.caption(f"No se encontró el Excel: {ARCHIVO_LOCAL_DEFECTO.name}")
+
+            usar_ifc_local = False
+            if ARCHIVO_IFC_LOCAL_DEFECTO.is_file():
+                usar_ifc_local = st.checkbox(
+                    f"IFC · {ARCHIVO_IFC_LOCAL_DEFECTO.name}",
+                    value=False,
+                    disabled=(ifc_subido is not None),
+                    help="Procesa el modelo IFC del repositorio al activarlo.",
+                )
+            else:
+                st.caption(f"No se encontró el IFC: {ARCHIVO_IFC_LOCAL_DEFECTO.name}")
+
+        usar_bim_demo = st.checkbox(
+            "Usar modelo BIM 3D de demostración",
+            value=(ifc_subido is None and not usar_ifc_local),
+            disabled=(ifc_subido is not None or usar_ifc_local),
+            help="Genera un edificio 3D vinculado automáticamente a los códigos de tu presupuesto.",
+        )
+        param_personalizado = st.text_input(
+            "Parámetro compartido Revit → IFC",
+            value="Código de Partida, Ítem EDT",
+            help="Acepta Código de Partida, Ítem EDT o Comentarios; admite varios códigos separados por punto y coma.",
+        )
+        param_candidatos = tuple(
+            dict.fromkeys(
+                [p.strip() for p in param_personalizado.split(",") if p.strip()] + PARAMETROS_REVIT_DEFECTO
+            )
+        )
 
     df_datos = pd.DataFrame()
     df_pie = pd.DataFrame()
@@ -312,8 +355,21 @@ def main() -> None:
                 "ESPERANDO DATOS",
             )
             st.info(
-                "👈 Activa **'Usar Excel del repositorio'**, carga datos de ejemplo o sube un `.xlsx`/`.xls` en la barra lateral."
+                "Activa **Excel** para cargar el presupuesto. Si también quieres revisar el modelo, activa **IFC**; puedes seleccionar ambos archivos del repositorio a la vez."
             )
+            inicio_excel, inicio_ifc = st.columns(2)
+            with inicio_excel:
+                with st.container(border=True):
+                    st.markdown("#### 📊 Presupuesto y metrados")
+                    st.caption(
+                        "Usa el Excel del repositorio, sube tu propio `.xlsx`/`.xls` o activa los datos de ejemplo."
+                    )
+            with inicio_ifc:
+                with st.container(border=True):
+                    st.markdown("#### 🧱 Modelo BIM")
+                    st.caption(
+                        "Activa el IFC del repositorio o sube un `.ifc`. El modelo es opcional para explorar el presupuesto."
+                    )
             st.stop()
 
         try:
@@ -441,40 +497,6 @@ def main() -> None:
     if df_datos.empty:
         st.warning("No se encontraron registros válidos. Ajusta la fila de encabezado o el mapeo de columnas.")
         st.stop()
-
-    # -----------------------------------------------------------------------
-    # Sidebar 3: Modelo BIM (IFC) + Parámetro Compartido Revit
-    # -----------------------------------------------------------------------
-    with st.sidebar:
-        st.header("3. Modelo BIM (IFC)")
-        ifc_subido = st.file_uploader(
-            "Subir modelo IFC (.ifc)",
-            type=["ifc"],
-            help="Lee geometría 3D, cantidades y parámetro compartido de Revit mediante ifcopenshell.",
-        )
-        usar_ifc_local = False
-        if ifc_subido is None and ARCHIVO_IFC_LOCAL_DEFECTO.is_file():
-            usar_ifc_local = st.checkbox(
-                f"Usar IFC del repositorio ({ARCHIVO_IFC_LOCAL_DEFECTO.name})",
-                value=False,
-                help="Procesa el modelo IFC incluido en el repositorio. La geometría se carga solo cuando activas esta casilla.",
-            )
-        usar_bim_demo = st.checkbox(
-            "Usar modelo BIM 3D de demostración",
-            value=(ifc_subido is None and not usar_ifc_local),
-            disabled=(ifc_subido is not None or usar_ifc_local),
-            help="Genera un edificio 3D vinculado automáticamente a los códigos de tu presupuesto.",
-        )
-        param_personalizado = st.text_input(
-            "Parámetro compartido Revit → IFC",
-            value="Código de Partida, Ítem EDT",
-            help="Acepta Código de Partida, Ítem EDT o Comentarios; admite varios códigos separados por punto y coma.",
-        )
-        param_candidatos = tuple(
-            dict.fromkeys(
-                [p.strip() for p in param_personalizado.split(",") if p.strip()] + PARAMETROS_REVIT_DEFECTO
-            )
-        )
 
     elementos_ifc: list[dict[str, Any]] = []
     fuente_bim = "Sin modelo IFC"
