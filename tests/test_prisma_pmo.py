@@ -16,6 +16,8 @@ if str(ROOT) not in sys.path:
 
 from src.bim_ifc import (
     HAS_IFCOPENSHELL,
+    PARAMETROS_REVIT_DEFECTO,
+    _buscar_parametro_en_psets,
     exportar_ifc_demo_bytes,
     grafico_modelo_3d_bim,
     generar_modelo_bim_demo,
@@ -94,6 +96,58 @@ class TestPrismaBIM5D(unittest.TestCase):
             self.assertEqual(len(elementos_leidos), len(elementos_demo))
             con_codigo = [e for e in elementos_leidos if e["Codigo_Partida"]]
             self.assertGreater(len(con_codigo), 10)
+
+    def test_comentarios_vincula_un_elemento_a_varios_apu(self) -> None:
+        codigos = ["3.5.1", "3.6.2", "3.9.1"]
+        valor_comentarios = "; ".join(codigos)
+        codigo_leido, fuente = _buscar_parametro_en_psets(
+            {"Pset_PRISMA_Presupuesto": {"Comentarios": valor_comentarios}},
+            PARAMETROS_REVIT_DEFECTO,
+        )
+        self.assertEqual(codigo_leido, valor_comentarios)
+        self.assertEqual(fuente, "Pset_PRISMA_Presupuesto.Comentarios")
+
+        df_presupuesto = pd.DataFrame(
+            [
+                {
+                    "Código": codigo,
+                    "Partida": f"Partida {codigo}",
+                    "Capítulo": "Ventanas",
+                    "Unidad_Partida": "UN",
+                    "Cantidad_Partida": 1.0,
+                    "Total": costo,
+                    "Tipo_Recurso": "Materiales",
+                    "Recurso": f"Recurso {codigo}",
+                    "Unidad": "UN",
+                    "Cantidad": 1.0,
+                    "Precio_Unitario": costo,
+                }
+                for codigo, costo in zip(codigos, (100.0, 200.0, 300.0))
+            ]
+        )
+        elemento = {
+            "GlobalId": "ventana-1",
+            "Nombre": "Ventana corredera",
+            "Tipo_IFC": "IfcWindow",
+            "Nivel": "N.P.T",
+            "Codigo_Partida": codigo_leido,
+            "Fuente_Parametro": fuente,
+            "Area_m2": 0.0,
+            "Volumen_m3": 0.0,
+            "Longitud_m": 0.0,
+        }
+
+        df_elementos, df_recursos = vincular_elementos_bim_con_apu([elemento], df_presupuesto)
+
+        fila = df_elementos.iloc[0]
+        self.assertEqual(fila["Estado_Vinculacion"], "✅ Vinculado")
+        self.assertEqual(fila["Código_Partida"], valor_comentarios)
+        self.assertEqual(fila["Unidad"], "Por APU")
+        self.assertTrue(pd.isna(fila["Cantidad_Elemento"]))
+        self.assertEqual(fila["Costo_Elemento"], 600.0)
+        self.assertEqual(fila["Recursos_APU"], 3)
+        self.assertEqual(set(df_recursos["Código_Partida"]), set(codigos))
+        self.assertEqual(df_recursos["Costo_Elemento"].sum(), 600.0)
 
     def test_grafico_ifc_respeta_presupuesto_global_de_triangulos(self) -> None:
         elementos_raw = [
