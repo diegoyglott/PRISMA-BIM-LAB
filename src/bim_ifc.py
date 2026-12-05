@@ -303,12 +303,14 @@ def leer_modelo_ifc(file_bytes: bytes, param_candidatos: list[str] | None = None
         }
 
         elementos: list[dict[str, Any]] = []
-        productos = modelo.by_type("IfcElement")
+        productos = [
+            elem for elem in modelo.by_type("IfcElement") if elem.is_a() not in tipos_ignorar
+        ]
+        triangulos_restantes = MAX_TRIANGLES_IFC_VIEW
+        elementos_restantes = len(productos)
 
         for elem in productos:
             tipo_ifc = elem.is_a()
-            if tipo_ifc in tipos_ignorar:
-                continue
 
             psets = ifcopenshell.util.element.get_psets(elem, psets_only=False)
             codigo_partida, fuente_param = _buscar_parametro_en_psets(
@@ -324,6 +326,7 @@ def leer_modelo_ifc(file_bytes: bytes, param_candidatos: list[str] | None = None
             faces: list[list[int]] = []
             cx = cy = cz = 0.0
             area_mesh = vol_mesh = long_mesh = 0.0
+            triangulos_por_elemento = max(1, triangulos_restantes // max(elementos_restantes, 1))
 
             try:
                 shape = ifcopenshell.geom.create_shape(settings, elem)
@@ -334,10 +337,17 @@ def leer_modelo_ifc(file_bytes: bytes, param_candidatos: list[str] | None = None
                     verts = [list(v_flat[i : i + 3]) for i in range(0, len(v_flat), 3)]
                     faces = [list(f_flat[i : i + 3]) for i in range(0, len(f_flat), 3)]
                     cx, cy, cz, area_mesh, vol_mesh, long_mesh = _calcular_metricas_desde_malla(verts, faces)
+                    verts_reducidos, caras_reducidas = _preparar_malla_para_visualizacion(
+                        verts, faces, triangulos_por_elemento
+                    )
+                    verts = verts_reducidos.tolist()
+                    faces = caras_reducidas.tolist()
+                    triangulos_restantes -= len(faces)
             except Exception:
                 # Si algún elemento no tiene representación B-rep triangulable, continuar con datos y caja simbólica
                 pass
 
+            elementos_restantes -= 1
             elementos.append(
                 {
                     "GlobalId": getattr(elem, "GlobalId", str(elem.id())),
