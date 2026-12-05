@@ -92,10 +92,12 @@ class TestPrismaBIM5D(unittest.TestCase):
 
         if HAS_IFCOPENSHELL:
             ifc_bytes = exportar_ifc_demo_bytes(elementos_demo)
-            elementos_leidos = leer_modelo_ifc(ifc_bytes)
+            with patch("src.bim_ifc.MAX_TRIANGLES_IFC_VIEW", len(elementos_demo)):
+                elementos_leidos = leer_modelo_ifc(ifc_bytes)
             self.assertEqual(len(elementos_leidos), len(elementos_demo))
             con_codigo = [e for e in elementos_leidos if e["Codigo_Partida"]]
             self.assertGreater(len(con_codigo), 10)
+            self.assertLessEqual(sum(len(e["faces"]) for e in elementos_leidos), len(elementos_demo))
 
     def test_comentarios_vincula_un_elemento_a_varios_apu(self) -> None:
         codigos = ["3.5.1", "3.6.2", "3.9.1"]
