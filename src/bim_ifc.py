@@ -214,6 +214,17 @@ def _preparar_malla_para_visualizacion(
     return arr_v, arr_f
 
 
+def _color_con_opacidad(color: str, opacidad: float) -> str:
+    if color.startswith("#"):
+        rgb = tuple(int(color[i : i + 2], 16) for i in (1, 3, 5))
+    else:
+        coincidencia = re.fullmatch(r"rgb\((\d+),\s*(\d+),\s*(\d+)\)", color)
+        if coincidencia is None:
+            return color
+        rgb = tuple(int(valor) for valor in coincidencia.groups())
+    return f"rgba({rgb[0]}, {rgb[1]}, {rgb[2]}, {opacidad})"
+
+
 def _buscar_parametro_en_psets(
     psets: dict[str, Any], candidatos: list[str], fallback_tag: str = ""
 ) -> tuple[str, str]:
@@ -836,6 +847,13 @@ def grafico_modelo_3d_bim(
     }
 
     cx_list, cy_list, cz_list, gid_list, hover_list, marker_colors, marker_sizes = [], [], [], [], [], [], []
+    mesh_x: list[float] = []
+    mesh_y: list[float] = []
+    mesh_z: list[float] = []
+    mesh_i: list[int] = []
+    mesh_j: list[int] = []
+    mesh_k: list[int] = []
+    mesh_facecolors: list[str] = []
 
     for _, row in df_elementos.iterrows():
         gid = row["GlobalId"]
@@ -867,23 +885,14 @@ def grafico_modelo_3d_bim(
             presupuesto = presupuesto_por_gid.get(gid, 0)
             if presupuesto:
                 arr_v, arr_f = _preparar_malla_para_visualizacion(verts, faces, presupuesto)
-                fig.add_trace(
-                    go.Mesh3d(
-                        x=arr_v[:, 0],
-                        y=arr_v[:, 1],
-                        z=arr_v[:, 2],
-                        i=arr_f[:, 0],
-                        j=arr_f[:, 1],
-                        k=arr_f[:, 2],
-                        color=color_hex,
-                        opacity=opacidad,
-                        flatshading=True,
-                        lighting=dict(ambient=0.65, diffuse=0.8, specular=0.25, roughness=0.5),
-                        name=row["Nombre"],
-                        showlegend=False,
-                        hoverinfo="skip",
-                    )
-                )
+                offset = len(mesh_x)
+                mesh_x.extend(arr_v[:, 0].tolist())
+                mesh_y.extend(arr_v[:, 1].tolist())
+                mesh_z.extend(arr_v[:, 2].tolist())
+                mesh_i.extend((arr_f[:, 0] + offset).tolist())
+                mesh_j.extend((arr_f[:, 1] + offset).tolist())
+                mesh_k.extend((arr_f[:, 2] + offset).tolist())
+                mesh_facecolors.extend([_color_con_opacidad(color_hex, opacidad)] * len(arr_f))
 
         hover_txt = (
             f"<b>{row['Nombre']}</b><br>"
@@ -901,6 +910,25 @@ def grafico_modelo_3d_bim(
         hover_list.append(hover_txt)
         marker_colors.append("#F59E0B" if es_sel else PRISMA_NAVY)
         marker_sizes.append(12 if es_sel else 6)
+
+    if mesh_i:
+        fig.add_trace(
+            go.Mesh3d(
+                x=mesh_x,
+                y=mesh_y,
+                z=mesh_z,
+                i=mesh_i,
+                j=mesh_j,
+                k=mesh_k,
+                facecolor=mesh_facecolors,
+                opacity=1.0,
+                flatshading=True,
+                lighting=dict(ambient=0.65, diffuse=0.8, specular=0.25, roughness=0.5),
+                name="Geometría IFC",
+                showlegend=False,
+                hoverinfo="skip",
+            )
+        )
 
     # Nodos centroides interactivos (clickeables con on_select="rerun" en Streamlit)
     fig.add_trace(
